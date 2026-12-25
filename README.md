@@ -1,8 +1,8 @@
 # 📊 RDS Exporter
 
-![Rust](https://img.shields.io/badge/Rust-1.74+-orange.svg)
+![Rust](https://img.shields.io/badge/Rust-1.94+-orange.svg)
 ![AWS](https://img.shields.io/badge/AWS-CloudWatch-yellow.svg)
-![Prometheus](https://img.shields.io/badge/Prometheus-Compatible-red.svg)
+![Prometheus](https://img.shields.io/badge/Prometheus-3.x-red.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
 
 AWS RDS 인스턴스의 CloudWatch 메트릭을 수집하여 Prometheus 형식으로 제공하는 Rust 기반 exporter입니다.
@@ -19,7 +19,7 @@ AWS RDS 인스턴스의 CloudWatch 메트릭을 수집하여 Prometheus 형식�
 
 ## 🖥️ 시스템 요구사항
 
-- Rust 개발 환경 (1.74.0 이상 권장)
+- Rust 개발 환경 (1.94.1 이상 필요)
 - AWS 계정 및 적절한 권한을 가진 IAM 사용자 또는 역할
 - RDS 인스턴스에 접근 가능한 네트워크 환경
 
@@ -41,12 +41,17 @@ cargo build --release
 ### Docker로 실행 (Dockerfile 예시)
 
 ```dockerfile
-FROM rust:1.74-slim as builder
+FROM rust:1-slim-trixie AS builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
+# AWS HTTPS 호출에 루트 인증서가 필요
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# 설정 파일은 작업 디렉터리 기준 config/ 에서 읽음
+WORKDIR /etc/rds_exporter
+ENV RUN_MODE=production
 COPY --from=builder /app/target/release/rds_exporter /usr/local/bin/
 COPY --from=builder /app/config /etc/rds_exporter/config
 EXPOSE 9043
@@ -67,7 +72,7 @@ RDS Exporter는 계층적 설정 시스템을 사용합니다:
 aws:
   region: ap-northeast-2
   credentials:
-    profile: your-sso-profile  # 선택 사항
+    profile: your-sso-profile  # 선택 사항 (없으면 AWS_PROFILE, IAM Role 등 기본 자격 증명 체인 사용)
 
 exporter:
   host: "0.0.0.0"
@@ -87,20 +92,22 @@ cloudwatch:
 
 ### 환경 변수
 
+중첩된 키는 밑줄 두 개(`__`)로 구분합니다. 예: `exporter.port` → `APP_EXPORTER__PORT`
+
 | 환경 변수 | 설명 | 기본값 |
 |-----------|------|--------|
 | RUN_MODE | 실행 모드 (development/production) | development |
-| APP_AWS_REGION | AWS 리전 | ap-northeast-2 |
-| APP_AWS_CREDENTIALS_PROFILE | AWS 프로필 | - |
-| APP_EXPORTER_HOST | 메트릭 서버 호스트 | 0.0.0.0 |
-| APP_EXPORTER_PORT | 메트릭 서버 포트 | 9043 |
-| APP_EXPORTER_COLLECTION_INTERVAL | 메트릭 수집 주기 (초) | 60 |
-| APP_TARGET_TAG_KEY | 대상 RDS 인스턴스 태그 키 | env |
-| APP_TARGET_TAG_VALUE | 대상 RDS 인스턴스 태그 값 | prd |
-| APP_CLOUDWATCH_PERIOD | CloudWatch 메트릭 기간 (초) | 60 |
-| APP_CLOUDWATCH_STAT | CloudWatch 통계 (Average, Sum 등) | Average |
-| APP_CLOUDWATCH_RETRY_ATTEMPTS | 재시도 횟수 | 3 |
-| APP_CLOUDWATCH_RETRY_DELAY | 재시도 지연 시간 (초) | 1 |
+| APP_AWS__REGION | AWS 리전 | ap-northeast-2 |
+| APP_AWS__CREDENTIALS__PROFILE | AWS 프로필 | - |
+| APP_EXPORTER__HOST | 메트릭 서버 호스트 | 0.0.0.0 |
+| APP_EXPORTER__PORT | 메트릭 서버 포트 | 9043 |
+| APP_EXPORTER__COLLECTION_INTERVAL | 메트릭 수집 주기 (초) | 60 |
+| APP_TARGET__TAG_KEY | 대상 RDS 인스턴스 태그 키 | env |
+| APP_TARGET__TAG_VALUE | 대상 RDS 인스턴스 태그 값 | prd |
+| APP_CLOUDWATCH__PERIOD | CloudWatch 메트릭 기간 (초) | 60 |
+| APP_CLOUDWATCH__STAT | CloudWatch 통계 (Average, Sum 등) | Average |
+| APP_CLOUDWATCH__RETRY_ATTEMPTS | 재시도 횟수 | 3 |
+| APP_CLOUDWATCH__RETRY_DELAY | 재시도 지연 시간 (초) | 1 |
 
 ## 🔐 인증 방식
 
@@ -169,7 +176,7 @@ RUN_MODE=development AWS_PROFILE=your-profile-name cargo run
 RUN_MODE=development cargo run
 
 # 특정 설정 오버라이드
-APP_EXPORTER_PORT=9044 APP_AWS_REGION=ap-northeast-1 cargo run
+APP_EXPORTER__PORT=9044 APP_AWS__REGION=ap-northeast-1 cargo run
 ```
 
 ### 프로덕션 환경에서 실행
@@ -179,7 +186,7 @@ APP_EXPORTER_PORT=9044 APP_AWS_REGION=ap-northeast-1 cargo run
 RUN_MODE=production ./target/release/rds_exporter
 
 # 또는 환경 변수 지정
-RUN_MODE=production APP_TARGET_TAG_VALUE=prod ./target/release/rds_exporter
+RUN_MODE=production APP_TARGET__TAG_VALUE=prod ./target/release/rds_exporter
 ```
 
 ## 🌐 API 엔드포인트
@@ -189,38 +196,60 @@ RUN_MODE=production APP_TARGET_TAG_VALUE=prod ./target/release/rds_exporter
 
 ## 📈 수집되는 메트릭
 
+엔진이 제공하는 항목만 CloudWatch에 요청하며, 해당 인스턴스에 값이 없는 메트릭은 출력되지 않습니다.
+
 ### 공통 메트릭
 - `rds_cpuutilization`: CPU 사용률 (%)
+- `rds_cpucreditbalance`: 남은 CPU 크레딧 (t 계열만)
 - `rds_freeablememory`: 사용 가능한 메모리 (바이트)
-- `rds_freestoragespace`: 사용 가능한 스토리지 공간 (바이트)
-- `rds_databaseconnections`: 활성 데이터베이스 연결 수
-- `rds_readiops`: 초당 읽기 I/O 작업 수
-- `rds_writeiops`: 초당 쓰기 I/O 작업 수
-- `rds_readlatency`: 읽기 지연 시간 (초)
-- `rds_writelatency`: 쓰기 지연 시간 (초)
+- `rds_swapusage`: 스왑 사용량 (바이트)
+- `rds_databaseconnections`: 데이터베이스 연결 수
+- `rds_readiops`, `rds_writeiops`: 초당 읽기/쓰기 I/O 작업 수
+- `rds_readlatency`, `rds_writelatency`: 읽기/쓰기 지연 시간 (초)
+- `rds_readthroughput`, `rds_writethroughput`: 읽기/쓰기 처리량 (바이트/초)
 - `rds_diskqueuedepth`: 디스크 대기열 깊이
-- `rds_readthroughput`: 읽기 처리량 (바이트/초)
-- `rds_writethroughput`: 쓰기 처리량 (바이트/초)
-- `rds_networkreceivethouthput`: 수신 네트워크 처리량 (바이트/초)
-- `rds_networktransmitthroughput`: 송신 네트워크 처리량 (바이트/초)
+- `rds_networkreceivethroughput`, `rds_networktransmitthroughput`: 수신/송신 네트워크 처리량 (바이트/초)
+- `rds_dbload`, `rds_dbloadcpu`, `rds_dbloadnoncpu`: DB 부하 (평균 활성 세션 수, Performance Insights 필요)
 
-### MySQL/Aurora MySQL 특화 메트릭
-- `rds_queries`: 초당 쿼리 수
-- `rds_threadsrunning`: 실행 중인 스레드 수
-- `rds_innodbpoolhits`: InnoDB 버퍼 풀 히트 수
-- `rds_innodbpoolreadrequests`: InnoDB 버퍼 풀 읽기 요청 수
-- `rds_innodbpoolreads`: 실제 InnoDB 읽기 수
-- `rds_deadlockscount`: 데드락 발생 수
-
-### PostgreSQL/Aurora PostgreSQL 특화 메트릭
-- `rds_activetransactions`: 활성 트랜잭션 수
+### Aurora 공통
+- `rds_freelocalstorage`: 사용 가능한 로컬 스토리지 (바이트)
 - `rds_buffercachehitratio`: 버퍼 캐시 히트율 (%)
-- `rds_indexhitratio`: 인덱스 히트율 (%)
-- `rds_deadlocks`: 데드락 발생 수
-- `rds_temporarytables`: 임시 테이블 사용률
-- `rds_replicationlag`: 복제 지연 시간 (초)
-- `rds_checkpointduration`: 체크포인트 소요 시간 (초)
-- `rds_walwritelatency`: WAL 쓰기 지연 시간 (초)
+- `rds_deadlocks`: 초당 데드락 수
+- `rds_commitlatency`: 커밋 지연 시간 (밀리초)
+- `rds_committhroughput`: 초당 커밋 수
+- `rds_aurorareplicalag`: 복제 지연 시간 (밀리초, 복제본만)
+
+### Aurora MySQL
+- `rds_queries`: 초당 쿼리 수
+- `rds_activetransactions`: 초당 활성 트랜잭션 수 (3.08 미만은 `innodb_monitor_enable='all'` 필요)
+- `rds_blockedtransactions`: 초당 차단된 트랜잭션 수
+- `rds_selectlatency`, `rds_dmllatency`: SELECT/DML 지연 시간 (밀리초)
+- `rds_rowlocktime`: 행 잠금 획득에 걸린 시간 (밀리초)
+- `rds_rollbacksegmenthistorylistlength`: 정리되지 않은 undo 로그 수
+- `rds_auroramemoryhealthstate`: 메모리 상태 (0 정상, 5 보통 압박, 10 심각, 3.06.1 이상)
+- `rds_loginfailures`: 초당 로그인 실패 수
+
+### Aurora PostgreSQL
+- `rds_maximumusedtransactionids`: 가장 오래된 미정리 트랜잭션 ID의 나이 (약 21억에 도달하면 쓰기 중단)
+- `rds_oldestreplicationslotlag`: 가장 뒤처진 복제 슬롯의 지연 (바이트)
+
+### RDS 공통 (Aurora 제외)
+- `rds_freestoragespace`: 사용 가능한 스토리지 공간 (바이트)
+- `rds_burstbalance`: gp2 버스트 크레딧 잔량 (%)
+- `rds_ebsiobalance_percent`, `rds_ebsbytebalance_percent`: EBS I/O·처리량 크레딧 잔량 (%)
+- `rds_replicalag`: 읽기 복제본 지연 시간 (초)
+
+### RDS MySQL / MariaDB
+- `rds_binlogdiskusage`: 바이너리 로그 용량 (바이트)
+- `rds_connectionattempts`: 접속 시도 수 (MySQL만)
+
+### RDS PostgreSQL
+- `rds_maximumusedtransactionids`: 사용된 최대 트랜잭션 ID
+- `rds_oldestreplicationslotlag`: 가장 뒤처진 복제 슬롯의 지연 (바이트)
+- `rds_replicationslotdiskusage`: 복제 슬롯 파일 용량 (바이트)
+- `rds_transactionlogsdiskusage`: 트랜잭션 로그 용량 (바이트)
+- `rds_transactionlogsgeneration`: 초당 트랜잭션 로그 생성량 (바이트/초)
+- `rds_checkpointlag`: 마지막 체크포인트 이후 경과 시간 (초)
 
 ## 🏗️ 아키텍처
 
@@ -282,7 +311,7 @@ RUST_LOG=debug ./target/release/rds_exporter 2>&1 | grep "db-instance-id"
 
 ### 새로운 메트릭 추가
 
-`src/metrics/collector.rs` 파일에서 `get_common_metrics()`, `get_mysql_metrics()` 또는 `get_postgresql_metrics()` 함수를 수정하여 새로운 메트릭을 추가할 수 있습니다.
+`src/metrics/catalog.rs`의 엔진별 목록에 CloudWatch 메트릭 이름을 추가하면 됩니다. CloudWatch `GetMetricData`는 요청한 메트릭 수만큼 과금되므로 필요한 항목만 추가하세요.
 
 ### 새로운 게시자 추가
 

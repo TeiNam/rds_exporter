@@ -1,8 +1,9 @@
 # config/development.yaml
 aws:
   region: ap-northeast-2
-  credentials:
-    profile: your-sso-profile
+  # 특정 프로필을 고정할 때만 사용 (없으면 AWS 기본 자격 증명 체인: AWS_PROFILE, IAM Role 등)
+  # credentials:
+  #   profile: your-sso-profile
 
 exporter:
   host: "127.0.0.1"

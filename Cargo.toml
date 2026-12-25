@@ -1,25 +1,25 @@
 [package]
 name = "rds_exporter"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.94.1"
 description = "AWS SDK를 이용하여 CloudWatch의 RDS 메트릭을 수집하는 애플리케이션"
 
 [dependencies]
-tokio = { version = "1.43.0", features = ["full"] }
-aws-config = "1.5.15"
-aws-sdk-cloudwatch = "1.63.0"
-aws-sdk-rds = "1.76.1"
-aws-smithy-types = "1.2.13"
-serde = { version = "1.0.217", features = ["derive"] }
-anyhow = "1.0"
-chrono = "0.4.39"
-lazy_static = "1.5.0"
-prometheus = "0.13.4"
-thiserror = "2.0.11"
-tracing = "0.1.41"
-async-trait = "0.1.86"
-tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
-aws-smithy-runtime-api = "1.7.3"
-warp = "0.3.7"
-parking_lot = "0.12.3"
-config = "0.15.8"
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+aws-config = "1.15.0"
+aws-sdk-cloudwatch = "1.150.0"
+aws-sdk-rds = "1.172.0"
+config = "0.15.27"
+prometheus = "0.14.0"
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["full"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+warp = { version = "0.4.4", features = ["server"] }
+
+[dev-dependencies]
+aws-sdk-rds = { version = "1.172.0", features = ["test-util"] }
+aws-smithy-mocks = "0.3.0"

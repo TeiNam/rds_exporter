@@ -1,110 +1,137 @@
 // src/metrics/prometheus_publisher.rs
 use crate::metrics::collector::{MetricPoint, MetricPublisher};
 use async_trait::async_trait;
-use lazy_static::lazy_static;
-use parking_lot::RwLock;
 use prometheus::{GaugeVec, Opts, Registry};
 use std::collections::HashMap;
-use tracing::{debug, warn};
+use std::sync::{Arc, PoisonError, RwLock};
+use tracing::debug;
 
-lazy_static! {
-    static ref REGISTRY: Registry = Registry::new();
-    static ref METRICS: RwLock<HashMap<String, GaugeVec>> = RwLock::new(HashMap::new());
+#[derive(Clone, Default)]
+pub struct PrometheusPublisher {
+    registry: Arc<RwLock<Registry>>,
 }
-
-#[derive(Clone)]
-pub struct PrometheusPublisher {}
 
 impl PrometheusPublisher {
     pub fn new() -> Self {
-        Self {}
-    }
-
-    fn get_or_create_metric(
-        &self,
-        name: &str,
-        help: &str,
-        label_names: &[&str],
-    ) -> anyhow::Result<GaugeVec> {
-        let mut metrics = METRICS.write();
-
-        if let Some(gauge) = metrics.get(name) {
-            return Ok(gauge.clone());
-        }
-
-        let opts = Opts::new(name, help);
-        let gauge = GaugeVec::new(opts, label_names)?;
-
-        if let Err(e) = REGISTRY.register(Box::new(gauge.clone())) {
-            warn!("메트릭 등록 실패 ({}): {}", name, e);
-            return Err(anyhow::anyhow!("메트릭 등록 실패: {}", e));
-        }
-
-        metrics.insert(name.to_string(), gauge.clone());
-        Ok(gauge)
+        Self::default()
     }
 
     fn create_metric_name(&self, metric: &MetricPoint) -> String {
-        format!("rds_{}", metric.metric_name.to_lowercase())
+        // "EBSIOBalance%"의 %는 Prometheus 이름에 쓸 수 없다
+        let name = metric.metric_name.to_lowercase().replace('%', "_percent");
+        format!("rds_{name}")
     }
 }
 
 #[async_trait]
 impl MetricPublisher for PrometheusPublisher {
     async fn publish(&self, metrics: Vec<MetricPoint>) -> anyhow::Result<()> {
-        debug!("Prometheus 메트릭 발행 시작: {} 개", metrics.len());
+        // 삭제된 인스턴스의 값이 남지 않도록 매 주기 새 레지스트리를 만들어 교체한다
+        let registry = Registry::new();
+        let mut gauges: HashMap<String, GaugeVec> = HashMap::new();
 
-        for metric in metrics {
-            let metric_name = self.create_metric_name(&metric);
-            let help = format!("RDS metric: {}", metric_name);
+        for metric in &metrics {
+            let name = self.create_metric_name(metric);
+            // HashMap 순서는 매번 다르므로 레이블은 위치가 아니라 이름으로 매칭한다
+            let labels: HashMap<&str, &str> = metric
+                .additional_tags
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
 
-            let label_names: Vec<&str> =
-                metric.additional_tags.keys().map(|s| s.as_str()).collect();
-
-            debug!(
-                "메트릭 처리: {} (값: {}, 레이블: {:?})",
-                metric_name, metric.value, label_names
-            );
-
-            match self.get_or_create_metric(&metric_name, &help, &label_names) {
-                Ok(gauge) => {
-                    let label_values: Vec<&str> = label_names
-                        .iter()
-                        .map(|&name| {
-                            metric
-                                .additional_tags
-                                .get(name)
-                                .map(|s| s.as_str())
-                                .unwrap_or("")
-                        })
-                        .collect();
-
-                    let metric_gauge = gauge.with_label_values(&label_values);
-                    metric_gauge.set(metric.value);
-                    debug!(
-                        "메트릭 설정 완료: {}{{{}}} = {}",
-                        metric_name,
-                        label_names
-                            .iter()
-                            .zip(label_values.iter())
-                            .map(|(k, v)| format!("{}=\"{}\"", k, v))
-                            .collect::<Vec<_>>()
-                            .join(","),
-                        metric.value
-                    );
-                }
-                Err(e) => {
-                    warn!("메트릭 생성 실패 ({}): {}", metric_name, e);
-                    continue;
-                }
+            if !gauges.contains_key(&name) {
+                let label_names: Vec<&str> = labels.keys().copied().collect();
+                let opts = Opts::new(&name, format!("RDS metric: {name}"));
+                let gauge = GaugeVec::new(opts, &label_names)?;
+                registry.register(Box::new(gauge.clone()))?;
+                gauges.insert(name.clone(), gauge);
             }
+            gauges[&name].get_metric_with(&labels)?.set(metric.value);
         }
 
-        debug!("Prometheus 메트릭 발행 완료");
+        *self
+            .registry
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = registry;
+        debug!("Prometheus 메트릭 발행 완료: {} 개", metrics.len());
         Ok(())
     }
 
     fn gather(&self) -> Vec<prometheus::proto::MetricFamily> {
-        REGISTRY.gather()
+        self.registry
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .gather()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::catalog::metrics_for;
+
+    fn point(id: &str) -> MetricPoint {
+        let tags = [
+            ("db_instance_identifier", id),
+            ("engine", "mysql"),
+            ("engine_version", "8.4"),
+            ("class", "db.r8g.large"),
+            ("availability_zone", ""),
+        ];
+        MetricPoint {
+            value: 1.0,
+            metric_name: "CPUUtilization".to_string(),
+            additional_tags: tags.map(|(k, v)| (k.to_string(), v.to_string())).into(),
+        }
+    }
+
+    fn instance_ids(publisher: &PrometheusPublisher) -> Vec<String> {
+        publisher
+            .gather()
+            .iter()
+            .flat_map(|family| family.get_metric())
+            .flat_map(|metric| metric.get_label())
+            .filter(|label| label.name() == "db_instance_identifier")
+            .map(|label| label.value().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_labels_stay_matched_and_removed_instances_disappear() {
+        let publisher = PrometheusPublisher::new();
+        let ids: Vec<String> = (0..10).map(|i| format!("db-{i}")).collect();
+
+        publisher
+            .publish(ids.iter().map(|id| point(id)).collect())
+            .await
+            .unwrap();
+        assert_eq!(instance_ids(&publisher), ids);
+
+        publisher.publish(vec![point("db-3")]).await.unwrap();
+        assert_eq!(instance_ids(&publisher), ["db-3"]);
+    }
+
+    #[tokio::test]
+    async fn test_every_catalog_metric_has_a_valid_prometheus_name() {
+        for engine in ["aurora-mysql", "aurora-postgresql", "mysql", "postgres"] {
+            let names = metrics_for(engine);
+            let publisher = PrometheusPublisher::new();
+            let points = names.iter().map(|name| MetricPoint {
+                metric_name: name.to_string(),
+                ..point("db")
+            });
+
+            publisher.publish(points.collect()).await.unwrap();
+            assert_eq!(publisher.gather().len(), names.len());
+        }
+
+        let percent = MetricPoint {
+            metric_name: "EBSIOBalance%".to_string(),
+            ..point("db")
+        };
+        assert_eq!(
+            PrometheusPublisher::new().create_metric_name(&percent),
+            "rds_ebsiobalance_percent"
+        );
     }
 }

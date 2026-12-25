@@ -1,12 +1,11 @@
-use aws_sdk_rds::types::{DbInstance, Tag};
 use aws_sdk_rds::Client;
-use aws_smithy_runtime_api::client::result::SdkError;
-use aws_smithy_runtime_api::http::Response;
+use aws_sdk_rds::error::SdkError;
+use aws_sdk_rds::types::{DbInstance, Tag};
 use std::collections::HashMap;
 use std::time::SystemTime;
 use thiserror::Error;
-use tokio::time::{sleep, Duration};
-use tracing::{debug, error, info, warn};
+use tokio::time::{Duration, sleep};
+use tracing::{debug, info, warn};
 
 #[derive(Error, Debug)]
 pub enum RdsError {
@@ -20,11 +19,11 @@ pub enum RdsError {
     RetryExhausted(String),
 }
 
-impl<E> From<SdkError<E, Response>> for RdsError
+impl<E> From<SdkError<E>> for RdsError
 where
     E: std::fmt::Debug,
 {
-    fn from(err: SdkError<E, Response>) -> Self {
+    fn from(err: SdkError<E>) -> Self {
         match err {
             SdkError::ServiceError(service_err) => {
                 RdsError::DescribeInstancesError(format!("Service error: {:?}", service_err))
@@ -78,11 +77,10 @@ impl TagFilter {
 
     fn matches(&self, tags: &[Tag]) -> bool {
         tags.iter().any(|tag| {
-            tag.key()
-                .map_or(false, |k| k.eq_ignore_ascii_case(&self.key))
+            tag.key().is_some_and(|k| k.eq_ignore_ascii_case(&self.key))
                 && tag
                     .value()
-                    .map_or(false, |v| v.eq_ignore_ascii_case(&self.value))
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&self.value))
         })
     }
 }
@@ -244,20 +242,12 @@ impl RdsInstanceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_sdk_rds::config::Config;
-    use aws_smithy_types::test_connection::TestConnection;
+    use aws_sdk_rds::operation::describe_db_instances::DescribeDbInstancesOutput;
+    use aws_sdk_rds::operation::list_tags_for_resource::ListTagsForResourceOutput;
+    use aws_smithy_mocks::{mock, mock_client};
 
-    fn create_test_client() -> Client {
-        let conn = TestConnection::new(Vec::new());
-        let conf = Config::builder()
-            .behavior_version_latest()
-            .connection_provider(conn)
-            .build();
-        Client::from_conf(conf)
-    }
-
-    #[tokio::test]
-    async fn test_tag_filter_matching() {
+    #[test]
+    fn test_tag_filter_matching() {
         let filter = TagFilter::new("env", "prd");
         let tags = vec![Tag::builder().key("env").value("prd").build()];
 
@@ -265,10 +255,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_multiple_tag_filters() {
-        let mut manager = RdsInstanceManager::new(create_test_client(), RdsConfig::default());
-        let filters = vec![TagFilter::new("env", "prd")];
-        let result = manager.get_instances_by_tags(filters).await;
-        assert!(result.is_ok());
+    async fn test_only_tagged_instances_are_returned() {
+        let instance = |id: &str| {
+            DbInstance::builder()
+                .db_instance_identifier(id)
+                .db_instance_arn(id)
+                .build()
+        };
+        let describe = mock!(Client::describe_db_instances).then_output(move || {
+            DescribeDbInstancesOutput::builder()
+                .db_instances(instance("prd-db"))
+                .db_instances(instance("dev-db"))
+                .build()
+        });
+        let tags = |arn: &'static str, value: &'static str| {
+            mock!(Client::list_tags_for_resource)
+                .match_requests(move |req| req.resource_name() == Some(arn))
+                .then_output(move || {
+                    ListTagsForResourceOutput::builder()
+                        .tag_list(Tag::builder().key("env").value(value).build())
+                        .build()
+                })
+        };
+        let (prd, dev) = (tags("prd-db", "prd"), tags("dev-db", "dev"));
+        let client = mock_client!(aws_sdk_rds, [&describe, &prd, &dev]);
+
+        let mut manager = RdsInstanceManager::new(client, RdsConfig::default());
+        let instances = manager.get_prd_instances().await.unwrap();
+
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].db_instance_identifier(), Some("prd-db"));
     }
 }

@@ -52,8 +52,12 @@ impl Settings {
             .add_source(File::with_name("config/default"))
             // 환경별 설정 파일
             .add_source(File::with_name(&format!("config/{}", run_mode)).required(false))
-            // 환경 변수로 오버라이드 (예: AWS_REGION, EXPORTER_PORT 등)
-            .add_source(Environment::with_prefix("APP"))
+            // 환경 변수로 오버라이드 (예: APP_AWS__REGION, APP_EXPORTER__PORT 등)
+            .add_source(
+                Environment::with_prefix("APP")
+                    .prefix_separator("_")
+                    .separator("__"),
+            )
             .build()?;
 
         s.try_deserialize()

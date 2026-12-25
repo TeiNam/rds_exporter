@@ -2,10 +2,10 @@
 use aws_config::BehaviorVersion;
 use aws_sdk_cloudwatch::Client as CloudWatchClient;
 use aws_sdk_rds::Client as RdsClient;
-use chrono::Duration;
 use prometheus::{Encoder, TextEncoder};
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tracing::{error, info};
 use tracing_subscriber::{EnvFilter, FmtSubscriber};
 use warp::Filter;
@@ -25,7 +25,12 @@ async fn serve_metrics(publisher: PrometheusPublisher) -> Result<impl warp::Repl
     let encoder = TextEncoder::new();
     let mut buffer = Vec::new();
     encoder.encode(&metrics, &mut buffer).unwrap();
-    Ok(String::from_utf8(buffer).unwrap())
+    // Prometheus 3.x는 Content-Type으로 파서를 고르므로 포맷 버전까지 명시한다
+    Ok(warp::reply::with_header(
+        buffer,
+        "content-type",
+        encoder.format_type(),
+    ))
 }
 
 async fn serve_health() -> Result<impl warp::Reply, Infallible> {
@@ -76,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
         period: config.cloudwatch.period,
         stat: config.cloudwatch.stat.clone(),
         retry_attempts: config.cloudwatch.retry_attempts,
-        retry_delay: Duration::seconds(config.cloudwatch.retry_delay as i64),
+        retry_delay: Duration::from_secs(config.cloudwatch.retry_delay),
     };
 
     // RDS 매니저 설정
@@ -101,7 +106,7 @@ async fn main() -> anyhow::Result<()> {
         cloudwatch,
         rds_manager,
         publishers,
-        Duration::seconds(config.exporter.collection_interval as i64),
+        Duration::from_secs(config.exporter.collection_interval),
     );
 
     // Prometheus 메트릭 엔드포인트 설정

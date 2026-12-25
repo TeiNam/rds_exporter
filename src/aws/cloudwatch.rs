@@ -1,18 +1,17 @@
 // src/aws/cloudwatch.rs
+use aws_sdk_cloudwatch::Client;
 use aws_sdk_cloudwatch::operation::get_metric_data::GetMetricDataOutput;
-use aws_sdk_cloudwatch::types::{Dimension, Metric, MetricDataQuery, MetricStat};
-use aws_sdk_cloudwatch::{Client, Error as AwsError};
-use aws_smithy_types::DateTime as SmithyDateTime;
-use chrono::{DateTime, Duration, Utc};
+use aws_sdk_cloudwatch::primitives::DateTime as SmithyDateTime;
+use aws_sdk_cloudwatch::types::{
+    Dimension, Metric, MetricDataQuery, MetricDataResult, MetricStat, ScanBy,
+};
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use tokio::time::sleep;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 #[derive(Error, Debug)]
 pub enum CloudWatchError {
-    #[error("AWS API 에러: {0}")]
-    AwsError(#[from] AwsError),
-
     #[error("잘못된 매개변수: {0}")]
     InvalidParameter(String),
 
@@ -39,7 +38,7 @@ impl Default for MetricConfig {
             period: 60,
             stat: "Average".to_string(),
             retry_attempts: 3,
-            retry_delay: Duration::seconds(1),
+            retry_delay: Duration::from_secs(1),
         }
     }
 }
@@ -57,10 +56,11 @@ impl CloudWatchCollector {
     pub async fn collect_all_metrics(
         &mut self,
         metrics: Vec<(&str, &str, &str, &str)>,
-        start_time: DateTime<Utc>,
-        end_time: DateTime<Utc>,
-    ) -> Result<GetMetricDataOutput> {
+        start_time: SystemTime,
+        end_time: SystemTime,
+    ) -> Result<Vec<(String, f64)>> {
         let mut queries = Vec::with_capacity(metrics.len());
+        let metric_names: Vec<String> = metrics.iter().map(|m| m.1.to_string()).collect();
 
         for (idx, (namespace, metric_name, dimension_name, dimension_value)) in
             metrics.into_iter().enumerate()
@@ -75,7 +75,8 @@ impl CloudWatchCollector {
             queries.push(query);
         }
 
-        self.call_with_retry(start_time, end_time, queries).await
+        let response = self.call_with_retry(start_time, end_time, queries).await?;
+        Ok(latest_values(&metric_names, response.metric_data_results()))
     }
 
     fn build_metric_stat(
@@ -111,23 +112,24 @@ impl CloudWatchCollector {
 
     async fn call_with_retry(
         &self,
-        start_time: DateTime<Utc>,
-        end_time: DateTime<Utc>,
+        start_time: SystemTime,
+        end_time: SystemTime,
         queries: Vec<MetricDataQuery>,
     ) -> Result<GetMetricDataOutput> {
         let mut attempts = 0;
         let mut last_error_message = String::new();
 
-        let start_smithy = SmithyDateTime::from_secs(start_time.timestamp());
-        let end_smithy = SmithyDateTime::from_secs(end_time.timestamp());
+        let start_smithy = SmithyDateTime::from(start_time);
+        let end_smithy = SmithyDateTime::from(end_time);
 
         while attempts < self.config.retry_attempts {
             match tokio::time::timeout(
-                std::time::Duration::from_secs(30),
+                Duration::from_secs(30),
                 self.client
                     .get_metric_data()
                     .start_time(start_smithy)
                     .end_time(end_smithy)
+                    .scan_by(ScanBy::TimestampDescending)
                     .set_metric_data_queries(Some(queries.clone()))
                     .send(),
             )
@@ -158,7 +160,7 @@ impl CloudWatchCollector {
 
             attempts += 1;
             if attempts < self.config.retry_attempts {
-                sleep(self.config.retry_delay.to_std().unwrap()).await;
+                sleep(self.config.retry_delay).await;
             }
         }
 
@@ -169,26 +171,30 @@ impl CloudWatchCollector {
     }
 }
 
+/// 메트릭별 최신 값만 추출합니다. 결과는 최신순(TimestampDescending)이어야 합니다.
+fn latest_values(metric_names: &[String], results: &[MetricDataResult]) -> Vec<(String, f64)> {
+    results
+        .iter()
+        .filter_map(|result| {
+            // 응답 순서는 보장되지 않으므로 쿼리 id("m{idx}")로 메트릭을 찾는다
+            let idx: usize = result.id()?.strip_prefix('m')?.parse().ok()?;
+            Some((metric_names.get(idx)?.clone(), *result.values().first()?))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_sdk_cloudwatch::config::Config;
-    use aws_smithy_types::test_connection::TestConnection;
-
-    fn create_test_client() -> Client {
-        let conn = TestConnection::new(Vec::new());
-        let conf = Config::builder()
-            .behavior_version_latest()
-            .connection_provider(conn)
-            .build();
-        Client::from_conf(conf)
-    }
+    use aws_sdk_cloudwatch::config::{BehaviorVersion, Config};
 
     #[tokio::test]
     async fn test_invalid_parameters() {
-        let client = create_test_client();
-        let config = MetricConfig::default();
-        let mut collector = CloudWatchCollector::new(client, config);
+        let conf = Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .build();
+        let mut collector =
+            CloudWatchCollector::new(Client::from_conf(conf), MetricConfig::default());
 
         let result = collector
             .collect_all_metrics(
@@ -198,15 +204,34 @@ mod tests {
                     "DBInstanceIdentifier",
                     "test-instance",
                 )],
-                Utc::now() - Duration::minutes(5),
-                Utc::now(),
+                SystemTime::now() - Duration::from_secs(300),
+                SystemTime::now(),
             )
             .await;
 
-        assert!(result.is_err());
-        match result {
-            Err(CloudWatchError::InvalidParameter(_)) => (),
-            _ => panic!("잘못된 에러 타입"),
-        }
+        assert!(matches!(result, Err(CloudWatchError::InvalidParameter(_))));
+    }
+
+    #[test]
+    fn test_latest_values_match_by_id_and_take_newest() {
+        let result = |id: &str, values: &[f64]| {
+            MetricDataResult::builder()
+                .id(id)
+                .set_values(Some(values.to_vec()))
+                .build()
+        };
+        let names = ["A", "B", "C"].map(String::from);
+
+        // 응답 순서가 요청과 달라도 id로 매칭하고, 데이터가 없는 메트릭은 건너뛴다
+        let latest = latest_values(
+            &names,
+            &[
+                result("m2", &[9.0, 1.0]),
+                result("m1", &[]),
+                result("m0", &[5.0]),
+            ],
+        );
+
+        assert_eq!(latest, [("C".to_string(), 9.0), ("A".to_string(), 5.0)]);
     }
 }

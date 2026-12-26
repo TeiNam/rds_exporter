@@ -1,0 +1,150 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "태그 단 DB가 대시보드에 보이기까지",
+    "locale": "ko",
+    "quality_profile": "showcase",
+    "legend": {
+      "mode": "hidden"
+    },
+    "output": "ko.html"
+  },
+  "lanes": [
+    {
+      "id": "aws",
+      "label": "AWS"
+    },
+    {
+      "id": "exp",
+      "label": "Exporter"
+    },
+    {
+      "id": "mon",
+      "label": "내 모니터링"
+    }
+  ],
+  "mainPath": [
+    "tag",
+    "find",
+    "read",
+    "pub",
+    "prom",
+    "graf"
+  ],
+  "nodes": [
+    {
+      "id": "tag",
+      "lane": "aws",
+      "col": 0,
+      "type": "external",
+      "icon": "person",
+      "label": "RDS에 태그 달기",
+      "sublabel": "예: env=prd"
+    },
+    {
+      "id": "cw",
+      "lane": "aws",
+      "col": 1,
+      "type": "cloud",
+      "icon": "cloud",
+      "label": "CloudWatch",
+      "sublabel": "RDS 지표 저장소"
+    },
+    {
+      "id": "find",
+      "lane": "exp",
+      "col": 0,
+      "type": "backend",
+      "icon": "decision",
+      "label": "대상 찾기",
+      "sublabel": "5분마다 다시 확인"
+    },
+    {
+      "id": "read",
+      "lane": "exp",
+      "col": 1,
+      "type": "backend",
+      "icon": "active",
+      "label": "지표 읽기",
+      "sublabel": "엔진에 있는 것만"
+    },
+    {
+      "id": "pub",
+      "lane": "exp",
+      "col": 2,
+      "type": "backend",
+      "icon": "success",
+      "label": "/metrics 갱신",
+      "sublabel": "최신 값만"
+    },
+    {
+      "id": "prom",
+      "lane": "mon",
+      "col": 2,
+      "type": "database",
+      "icon": "database",
+      "label": "Prometheus",
+      "sublabel": "스크랩하고 저장"
+    },
+    {
+      "id": "graf",
+      "lane": "mon",
+      "col": 3,
+      "type": "frontend",
+      "icon": "frontend",
+      "label": "Grafana",
+      "sublabel": "대시보드와 알림"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "tag",
+      "to": "find",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "태그 일치",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e2",
+      "from": "find",
+      "to": "read",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e3",
+      "from": "cw",
+      "to": "read",
+      "label": "최신 값",
+      "role": "branch"
+    },
+    {
+      "id": "e4",
+      "from": "read",
+      "to": "pub",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e5",
+      "from": "pub",
+      "to": "prom",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e6",
+      "from": "prom",
+      "to": "graf",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e7",
+      "from": "pub",
+      "to": "find",
+      "label": "60초마다 반복",
+      "variant": "dashed",
+      "role": "return"
+    }
+  ]
+}

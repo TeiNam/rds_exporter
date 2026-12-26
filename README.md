@@ -16,6 +16,8 @@
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md)
 
+<img src="docs/assets/demo.gif" alt="The exporter is started for instances tagged env=prd, then curl on /metrics prints CPU utilization and connection counts for two databases, orders-prd and billing-prd (sample data)" width="800">
+
 </div>
 
 rds_exporter finds the RDS and Aurora instances that carry a tag you choose, reads their CloudWatch metrics, and serves them at `/metrics` for Prometheus.

@@ -16,6 +16,8 @@
 
 [English](README.md) · **한국어** · [日本語](README.ja.md)
 
+<img src="docs/assets/demo.gif" alt="env=prd 태그를 대상으로 exporter 를 실행한 뒤 /metrics 를 curl 로 읽어 orders-prd 와 billing-prd 두 DB 의 CPU 사용률과 연결 수를 보는 과정(예시 데이터)" width="800">
+
 </div>
 
 rds_exporter 는 지정한 태그가 달린 RDS·Aurora 인스턴스를 찾아 CloudWatch 지표를 읽고, Prometheus 가 가져갈 수 있게 `/metrics` 로 내보낸다.

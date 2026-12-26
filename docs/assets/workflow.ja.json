@@ -1,0 +1,149 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "タグを付けたDBがダッシュボードに載るまで",
+    "quality_profile": "showcase",
+    "legend": {
+      "mode": "hidden"
+    },
+    "output": "ja.html"
+  },
+  "lanes": [
+    {
+      "id": "aws",
+      "label": "AWS"
+    },
+    {
+      "id": "exp",
+      "label": "Exporter"
+    },
+    {
+      "id": "mon",
+      "label": "自分の監視環境"
+    }
+  ],
+  "mainPath": [
+    "tag",
+    "find",
+    "read",
+    "pub",
+    "prom",
+    "graf"
+  ],
+  "nodes": [
+    {
+      "id": "tag",
+      "lane": "aws",
+      "col": 0,
+      "type": "external",
+      "icon": "person",
+      "label": "RDSにタグを付ける",
+      "sublabel": "例: env=prd"
+    },
+    {
+      "id": "cw",
+      "lane": "aws",
+      "col": 1,
+      "type": "cloud",
+      "icon": "cloud",
+      "label": "CloudWatch",
+      "sublabel": "メトリクス保存先"
+    },
+    {
+      "id": "find",
+      "lane": "exp",
+      "col": 0,
+      "type": "backend",
+      "icon": "decision",
+      "label": "対象を探す",
+      "sublabel": "5分ごとに再確認"
+    },
+    {
+      "id": "read",
+      "lane": "exp",
+      "col": 1,
+      "type": "backend",
+      "icon": "active",
+      "label": "メトリクスを読む",
+      "sublabel": "エンジンにある項目だけ"
+    },
+    {
+      "id": "pub",
+      "lane": "exp",
+      "col": 2,
+      "type": "backend",
+      "icon": "success",
+      "label": "/metricsを更新",
+      "sublabel": "最新の値だけ"
+    },
+    {
+      "id": "prom",
+      "lane": "mon",
+      "col": 2,
+      "type": "database",
+      "icon": "database",
+      "label": "Prometheus",
+      "sublabel": "スクレイプして保存"
+    },
+    {
+      "id": "graf",
+      "lane": "mon",
+      "col": 3,
+      "type": "frontend",
+      "icon": "frontend",
+      "label": "Grafana",
+      "sublabel": "ダッシュボードと通知"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "from": "tag",
+      "to": "find",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "label": "タグ一致",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e2",
+      "from": "find",
+      "to": "read",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e3",
+      "from": "cw",
+      "to": "read",
+      "label": "最新の値",
+      "role": "branch"
+    },
+    {
+      "id": "e4",
+      "from": "read",
+      "to": "pub",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e5",
+      "from": "pub",
+      "to": "prom",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e6",
+      "from": "prom",
+      "to": "graf",
+      "variant": "emphasis"
+    },
+    {
+      "id": "e7",
+      "from": "pub",
+      "to": "find",
+      "label": "60秒ごとに繰り返す",
+      "variant": "dashed",
+      "role": "return"
+    }
+  ]
+}

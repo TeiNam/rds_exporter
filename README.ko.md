@@ -86,7 +86,7 @@ scrape_configs:
 ```
 
 > [!WARNING]
-> `GetMetricData` 는 유료 API 다. 지표 1,000개당 $0.01(us-east-1·ap-northeast-2, 2026년 12월 기준)이므로, 60초마다 지표 22~32개를 수집하면 인스턴스 하나에 한 달 약 $9.50~$13.80 가 든다. `APP_EXPORTER__COLLECTION_INTERVAL` 을 늘리면 줄어든다.
+> `GetMetricData` 는 유료 API 다. 지표 1,000개당 $0.01(us-east-1·ap-northeast-2, 2026년 12월 기준)이므로, 60초마다 지표 22–32개를 수집하면 인스턴스 하나에 한 달 약 $9.50–$13.80 가 든다. `APP_EXPORTER__COLLECTION_INTERVAL` 을 늘리면 줄어든다.
 
 ## 동작 흐름
 
